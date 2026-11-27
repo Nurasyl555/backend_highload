@@ -1,0 +1,46 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: task-tracker-sis3
+  threads:
+    virtual:
+      enabled: true
+
+app:
+  db:
+    routing:
+      enabled: true
+      read-your-writes-window-ms: 3000
+      max-replica-lag-ms: 1000
+      lag-check-interval-ms: 2000
+    primary:
+      jdbc-url: ${DB_PRIMARY_URL:jdbc:postgresql://localhost:6432/tasktracker?prepareThreshold=0}
+      username: ${DB_USER:taskuser}
+      password: ${DB_PASSWORD:taskpass}
+      pool-name: hikari-primary
+      maximum-pool-size: ${DB_PRIMARY_POOL_SIZE:15}
+      minimum-idle: ${DB_PRIMARY_POOL_SIZE:15}
+      connection-timeout: 1000
+      max-lifetime: 1500000
+      leak-detection-threshold: 20000
+    replica:
+      jdbc-url: ${DB_REPLICA_URL:jdbc:postgresql://localhost:6433/tasktracker?prepareThreshold=0}
+      username: ${DB_USER:taskuser}
+      password: ${DB_PASSWORD:taskpass}
+      pool-name: hikari-replica
+      maximum-pool-size: ${DB_REPLICA_POOL_SIZE:20}
+      minimum-idle: ${DB_REPLICA_POOL_SIZE:20}
+      connection-timeout: 1000
+      max-lifetime: 1500000
+      leak-detection-threshold: 20000
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: always

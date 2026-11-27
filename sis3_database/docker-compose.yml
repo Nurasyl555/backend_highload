@@ -1,0 +1,110 @@
+services:
+  pg-primary:
+    image: postgres:16-alpine
+    container_name: sis3-pg-primary
+    environment:
+      POSTGRES_DB: tasktracker
+      POSTGRES_USER: taskuser
+      POSTGRES_PASSWORD: taskpass
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+    command:
+      - postgres
+      - -c
+      - wal_level=replica
+      - -c
+      - max_wal_senders=10
+      - -c
+      - max_replication_slots=10
+      - -c
+      - hot_standby=on
+      - -c
+      - max_connections=100
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - work_mem=8MB
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - log_min_duration_statement=100
+    ports:
+      - "5434:5432"
+    volumes:
+      - pg_primary_data:/var/lib/postgresql/data
+      - ./docker/primary-init.sh:/docker-entrypoint-initdb.d/01-replication.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U taskuser -d tasktracker"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  pg-replica:
+    image: postgres:16-alpine
+    container_name: sis3-pg-replica
+    depends_on:
+      pg-primary:
+        condition: service_healthy
+    environment:
+      PGDATA: /var/lib/postgresql/data
+    entrypoint: ["/bin/sh", "/replica-entrypoint.sh"]
+    ports:
+      - "5433:5432"
+    volumes:
+      - pg_replica_data:/var/lib/postgresql/data
+      - ./docker/replica-entrypoint.sh:/replica-entrypoint.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U taskuser -d tasktracker"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  pgbouncer-primary:
+    image: edoburu/pgbouncer:latest
+    container_name: sis3-pgbouncer-primary
+    depends_on:
+      pg-primary:
+        condition: service_healthy
+    environment:
+      DB_USER: taskuser
+      DB_PASSWORD: taskpass
+      DB_HOST: pg-primary
+      DB_PORT: 5432
+      DB_NAME: tasktracker
+      POOL_MODE: transaction
+      MAX_CLIENT_CONN: 1000
+      DEFAULT_POOL_SIZE: 20
+      MIN_POOL_SIZE: 5
+      RESERVE_POOL_SIZE: 5
+      MAX_DB_CONNECTIONS: 40
+      AUTH_TYPE: plain
+      IGNORE_STARTUP_PARAMETERS: extra_float_digits
+    ports:
+      - "6432:5432"
+
+  pgbouncer-replica:
+    image: edoburu/pgbouncer:latest
+    container_name: sis3-pgbouncer-replica
+    depends_on:
+      pg-replica:
+        condition: service_healthy
+    environment:
+      DB_USER: taskuser
+      DB_PASSWORD: taskpass
+      DB_HOST: pg-replica
+      DB_PORT: 5432
+      DB_NAME: tasktracker
+      POOL_MODE: transaction
+      MAX_CLIENT_CONN: 1000
+      DEFAULT_POOL_SIZE: 25
+      MIN_POOL_SIZE: 5
+      RESERVE_POOL_SIZE: 5
+      MAX_DB_CONNECTIONS: 40
+      AUTH_TYPE: plain
+      IGNORE_STARTUP_PARAMETERS: extra_float_digits
+    ports:
+      - "6433:5432"
+
+volumes:
+  pg_primary_data:
+  pg_replica_data:
