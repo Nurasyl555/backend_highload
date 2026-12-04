@@ -1,0 +1,87 @@
+server:
+  port: 8080
+  shutdown: graceful
+
+spring:
+  application:
+    name: task-tracker-sis4
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  threads:
+    virtual:
+      enabled: true
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: ${REDIS_TIMEOUT_MS:50ms}
+      connect-timeout: ${REDIS_CONNECT_TIMEOUT_MS:1000ms}
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer:
+      group-id: ${KAFKA_CONSUMER_GROUP:task-audit-group}
+
+app:
+  cache:
+    enabled: ${CACHE_ENABLED:true}
+    pubsub-enabled: ${CACHE_PUBSUB_ENABLED:true}
+    l1-max-size: 10000
+    l1-ttl-ms: 3000
+    l2-task-ttl-ms: 600000
+    l2-list-ttl-ms: 300000
+    null-ttl-ms: 45000
+  kafka:
+    enabled: ${KAFKA_ENABLED:true}
+    topic: ${KAFKA_TOPIC:task-events}
+    dlt-topic: ${KAFKA_DLT_TOPIC:task-events-dlt}
+    partitions: ${KAFKA_PARTITIONS:4}
+    replication-factor: ${KAFKA_REPLICATION_FACTOR:1}
+    consumer-concurrency: ${KAFKA_CONSUMER_CONCURRENCY:2}
+    outbox-batch-size: 100
+    outbox-poll-ms: 150
+  resilience:
+    rate-limit-per-sec: ${RATE_LIMIT_PER_SEC:5000}
+    db-bulkhead-max-concurrent: ${DB_BULKHEAD_MAX_CONCURRENT:20}
+    db-bulkhead-max-wait-ms: ${DB_BULKHEAD_MAX_WAIT_MS:30}
+  db:
+    routing:
+      enabled: ${DB_ROUTING_ENABLED:true}
+      read-your-writes-window-ms: 3000
+      max-replica-lag-ms: 1000
+      lag-check-interval-ms: 2000
+    primary:
+      jdbc-url: ${DB_PRIMARY_URL:jdbc:postgresql://localhost:6432/tasktracker?prepareThreshold=0}
+      username: ${DB_USER:taskuser}
+      password: ${DB_PASSWORD:taskpass}
+      pool-name: hikari-primary
+      maximum-pool-size: ${DB_PRIMARY_POOL_SIZE:15}
+      minimum-idle: ${DB_PRIMARY_POOL_SIZE:15}
+      connection-timeout: 1000
+      max-lifetime: 1500000
+      leak-detection-threshold: 20000
+    replica:
+      jdbc-url: ${DB_REPLICA_URL:jdbc:postgresql://localhost:6433/tasktracker?prepareThreshold=0}
+      username: ${DB_USER:taskuser}
+      password: ${DB_PASSWORD:taskpass}
+      pool-name: hikari-replica
+      maximum-pool-size: ${DB_REPLICA_POOL_SIZE:20}
+      minimum-idle: ${DB_REPLICA_POOL_SIZE:20}
+      connection-timeout: 1000
+      max-lifetime: 1500000
+      leak-detection-threshold: 20000
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: always
+  health:
+    livenessstate:
+      enabled: true
+    readinessstate:
+      enabled: true

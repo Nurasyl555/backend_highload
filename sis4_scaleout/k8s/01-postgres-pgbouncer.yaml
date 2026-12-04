@@ -1,0 +1,333 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pg-init-scripts
+  namespace: tasktracker
+data:
+  01-replication.sh: |
+    #!/bin/sh
+    set -e
+    psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-EOSQL
+        CREATE ROLE replicator WITH REPLICATION LOGIN PASSWORD 'replicator_pass';
+        CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
+        ALTER ROLE taskuser SET statement_timeout = '2s';
+        ALTER ROLE taskuser SET lock_timeout = '500ms';
+        ALTER ROLE taskuser SET idle_in_transaction_session_timeout = '10s';
+    EOSQL
+    cat >> "$PGDATA/pg_hba.conf" <<EOF
+    host replication replicator 0.0.0.0/0 scram-sha-256
+    host all taskuser 0.0.0.0/0 scram-sha-256
+    EOF
+  replica-entrypoint.sh: |
+    #!/bin/sh
+    set -e
+    if [ ! -s "$PGDATA/PG_VERSION" ]; then
+        echo "Initializing standby from pg-primary..."
+        until pg_isready -h pg-primary -p 5432 -U taskuser; do
+            sleep 1
+        done
+        rm -rf "$PGDATA"/*
+        PGPASSWORD=replicator_pass pg_basebackup \
+            -h pg-primary \
+            -p 5432 \
+            -U replicator \
+            -D "$PGDATA" \
+            -Fp -Xs -P -R
+        chown -R postgres:postgres "$PGDATA"
+        chmod 0700 "$PGDATA"
+    fi
+    exec docker-entrypoint.sh postgres \
+        -c hot_standby=on \
+        -c max_connections=100 \
+        -c shared_buffers=256MB \
+        -c work_mem=8MB \
+        -c max_standby_streaming_delay=30s
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pg-primary
+  namespace: tasktracker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: pg-primary
+  template:
+    metadata:
+      labels:
+        app: pg-primary
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          args:
+            - postgres
+            - -c
+            - wal_level=replica
+            - -c
+            - max_wal_senders=10
+            - -c
+            - max_replication_slots=10
+            - -c
+            - hot_standby=on
+            - -c
+            - max_connections=100
+            - -c
+            - shared_buffers=256MB
+            - -c
+            - work_mem=8MB
+            - -c
+            - shared_preload_libraries=pg_stat_statements
+          env:
+            - name: POSTGRES_DB
+              value: tasktracker
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: db-credentials
+                  key: DB_USER
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: db-credentials
+                  key: DB_PASSWORD
+            - name: POSTGRES_HOST_AUTH_METHOD
+              value: scram-sha-256
+            - name: POSTGRES_INITDB_ARGS
+              value: "--auth-host=scram-sha-256"
+          ports:
+            - containerPort: 5432
+          resources:
+            requests:
+              cpu: 200m
+              memory: 384Mi
+            limits:
+              cpu: 1000m
+              memory: 768Mi
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "taskuser", "-d", "tasktracker"]
+            initialDelaySeconds: 5
+            periodSeconds: 3
+          volumeMounts:
+            - name: init-scripts
+              mountPath: /docker-entrypoint-initdb.d/01-replication.sh
+              subPath: 01-replication.sh
+            - name: pg-data
+              mountPath: /var/lib/postgresql/data
+      volumes:
+        - name: init-scripts
+          configMap:
+            name: pg-init-scripts
+            defaultMode: 0755
+        - name: pg-data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pg-primary
+  namespace: tasktracker
+spec:
+  selector:
+    app: pg-primary
+  ports:
+    - port: 5432
+      targetPort: 5432
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pg-replica
+  namespace: tasktracker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: pg-replica
+  template:
+    metadata:
+      labels:
+        app: pg-replica
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          command: ["/bin/sh", "/replica-entrypoint.sh"]
+          env:
+            - name: PGDATA
+              value: /var/lib/postgresql/data
+          ports:
+            - containerPort: 5432
+          resources:
+            requests:
+              cpu: 150m
+              memory: 384Mi
+            limits:
+              cpu: 1000m
+              memory: 768Mi
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "taskuser", "-d", "tasktracker"]
+            initialDelaySeconds: 8
+            periodSeconds: 3
+          volumeMounts:
+            - name: init-scripts
+              mountPath: /replica-entrypoint.sh
+              subPath: replica-entrypoint.sh
+            - name: pg-data
+              mountPath: /var/lib/postgresql/data
+      volumes:
+        - name: init-scripts
+          configMap:
+            name: pg-init-scripts
+            defaultMode: 0755
+        - name: pg-data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pg-replica
+  namespace: tasktracker
+spec:
+  selector:
+    app: pg-replica
+  ports:
+    - port: 5432
+      targetPort: 5432
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pgbouncer-primary
+  namespace: tasktracker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: pgbouncer-primary
+  template:
+    metadata:
+      labels:
+        app: pgbouncer-primary
+    spec:
+      containers:
+        - name: pgbouncer
+          image: edoburu/pgbouncer:latest
+          env:
+            - name: DB_USER
+              value: taskuser
+            - name: DB_PASSWORD
+              value: taskpass
+            - name: DB_HOST
+              value: pg-primary
+            - name: DB_PORT
+              value: "5432"
+            - name: DB_NAME
+              value: tasktracker
+            - name: POOL_MODE
+              value: transaction
+            - name: MAX_CLIENT_CONN
+              value: "1000"
+            - name: DEFAULT_POOL_SIZE
+              value: "20"
+            - name: MIN_POOL_SIZE
+              value: "5"
+            - name: RESERVE_POOL_SIZE
+              value: "5"
+            - name: MAX_DB_CONNECTIONS
+              value: "40"
+            - name: AUTH_TYPE
+              value: plain
+            - name: IGNORE_STARTUP_PARAMETERS
+              value: extra_float_digits
+          ports:
+            - containerPort: 5432
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pgbouncer-primary
+  namespace: tasktracker
+spec:
+  selector:
+    app: pgbouncer-primary
+  ports:
+    - port: 5432
+      targetPort: 5432
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pgbouncer-replica
+  namespace: tasktracker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: pgbouncer-replica
+  template:
+    metadata:
+      labels:
+        app: pgbouncer-replica
+    spec:
+      containers:
+        - name: pgbouncer
+          image: edoburu/pgbouncer:latest
+          env:
+            - name: DB_USER
+              value: taskuser
+            - name: DB_PASSWORD
+              value: taskpass
+            - name: DB_HOST
+              value: pg-replica
+            - name: DB_PORT
+              value: "5432"
+            - name: DB_NAME
+              value: tasktracker
+            - name: POOL_MODE
+              value: transaction
+            - name: MAX_CLIENT_CONN
+              value: "1000"
+            - name: DEFAULT_POOL_SIZE
+              value: "25"
+            - name: MIN_POOL_SIZE
+              value: "5"
+            - name: RESERVE_POOL_SIZE
+              value: "5"
+            - name: MAX_DB_CONNECTIONS
+              value: "40"
+            - name: AUTH_TYPE
+              value: plain
+            - name: IGNORE_STARTUP_PARAMETERS
+              value: extra_float_digits
+          ports:
+            - containerPort: 5432
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pgbouncer-replica
+  namespace: tasktracker
+spec:
+  selector:
+    app: pgbouncer-replica
+  ports:
+    - port: 5432
+      targetPort: 5432

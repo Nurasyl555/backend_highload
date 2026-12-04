@@ -1,0 +1,42 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tasktracker
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-config
+  namespace: tasktracker
+data:
+  DB_PRIMARY_URL: "jdbc:postgresql://pgbouncer-primary:5432/tasktracker?prepareThreshold=0"
+  DB_REPLICA_URL: "jdbc:postgresql://pgbouncer-replica:5432/tasktracker?prepareThreshold=0"
+  DB_ROUTING_ENABLED: "true"
+  DB_PRIMARY_POOL_SIZE: "20"
+  DB_REPLICA_POOL_SIZE: "20"
+  REDIS_HOST: "redis"
+  REDIS_PORT: "6379"
+  REDIS_TIMEOUT_MS: "150ms"
+  REDIS_CONNECT_TIMEOUT_MS: "1000ms"
+  CACHE_ENABLED: "true"
+  CACHE_PUBSUB_ENABLED: "true"
+  KAFKA_ENABLED: "true"
+  KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+  KAFKA_TOPIC: "task-events"
+  KAFKA_DLT_TOPIC: "task-events-dlt"
+  KAFKA_PARTITIONS: "4"
+  KAFKA_REPLICATION_FACTOR: "1"
+  KAFKA_CONSUMER_CONCURRENCY: "2"
+  RATE_LIMIT_PER_SEC: "5000"
+  DB_BULKHEAD_MAX_CONCURRENT: "15"
+  DB_BULKHEAD_MAX_WAIT_MS: "30"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: db-credentials
+  namespace: tasktracker
+type: Opaque
+stringData:
+  DB_USER: "taskuser"
+  DB_PASSWORD: "taskpass"
